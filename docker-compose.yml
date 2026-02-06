@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # 1. The Blockchain (Simulated)
+  bitcoind:
+    image: ruimarinho/bitcoin-core:24
+    container_name: az-bitcoind
+    command:
+      - -printtoconsole
+      - -regtest=1
+      - -rpcuser=user
+      - -rpcpassword=password
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=0.0.0.0/0
+      - -fallbackfee=0.00001
+    ports:
+      - "18443:18443" # RPC
+      - "18444:18444" # P2P
+    volumes:
+      - bitcoin_data:/home/bitcoin/.bitcoin
+
+  # 2. The Lightning Node (BOLT12 Supported)
+  cln:
+    image: elementsproject/lightningd:latest
+    container_name: az-cln
+    depends_on:
+      - bitcoind
+    command:
+      - --network=regtest
+      - --bitcoin-rpcuser=user
+      - --bitcoin-rpcpassword=password
+      - --bitcoin-rpcconnect=bitcoind
+      - --bitcoin-rpcport=18443
+      - --alias=audiozap-node
+      - --log-level=debug
+      - --addr=0.0.0.0:9735
+      - --grpc-port=9001 # Expose GRPC for the Bot/NWC
+      - --allow-deprecated-apis=false
+    ports:
+      - "9735:9735" # Lightning P2P
+    environment:
+      - EXPOSE_TCP=true
+    volumes:
+      - cln_data:/root/.lightning
+      - ./cln-plugins:/root/.lightning/plugins # Mount if you need NWC plugin
+
+  # 3. The Payer Node (to simulate real zaps)
+  cln-payer:
+    image: elementsproject/lightningd:latest
+    container_name: az-cln-payer
+    depends_on:
+      - bitcoind
+    command:
+      - --network=regtest
+      - --bitcoin-rpcuser=user
+      - --bitcoin-rpcpassword=password
+      - --bitcoin-rpcconnect=bitcoind
+      - --bitcoin-rpcport=18443
+      - --alias=payer-node
+      - --log-level=debug
+      - --addr=0.0.0.0:9737
+      - --disable-plugin=cln-grpc
+    ports:
+      - "9737:9737"
+    volumes:
+      - cln_payer_data:/root/.lightning
+
+  # 4. The Logic Bot (Khatru + NWC/RPC)
+  bot:
+    build: ./bot
+    container_name: az-bot
+    depends_on:
+      - cln
+    environment:
+      - NOSTR_RELAY=wss://relay.damus.io
+      - ARTIST_WALLET=lnbc... # Hardcoded artist destination for test
+      - CLN_RPC_SOCKET=/root/.lightning/regtest/lightning-rpc
+    volumes:
+      - cln_data:/root/.lightning:ro # Read-only access to RPC socket
+    restart: on-failure
+
+volumes:
+  bitcoin_data:
+  cln_data:
+  cln_payer_data:
